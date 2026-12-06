@@ -1,8 +1,9 @@
+
 import { randomBytes } from "node:crypto"
-import { readFile, writeFile } from "node:fs/promises"
+import { readFile } from "node:fs/promises"
+import { createClient } from "@supabase/supabase-js"
 import { InlineKeyboard } from "grammy"
 
-const DB_FILE = new URL("../films.json", import.meta.url)
 const CHANNEL_ID = "@film_As1"
 const CHANNEL_LINK = "https://t.me/film_As1"
 
@@ -13,32 +14,115 @@ const ADMIN_IDS = new Set(
     .filter(Boolean),
 )
 
+const supabase = createClient(
+  process.env.SUPABASE_URL,
+  process.env.SUPABASE_SERVICE_ROLE_KEY,
+)
+
 let db = { films: {}, users: [], downloads: 0 }
-let saveQueue = Promise.resolve()
 
 async function loadDB() {
+  // انتقال اطلاعات قدیمی، فقط اگر جدول‌ها خالی باشند
+  let legacy = null
+
   try {
-    const data = JSON.parse(await readFile(DB_FILE, "utf8"))
-    db = {
-      films: data.films && typeof data.films === "object" ? data.films : {},
-      users: Array.isArray(data.users) ? data.users : [],
-      downloads: Number(data.downloads) || 0,
-    }
-  } catch (error) {
-    if (error.code !== "ENOENT") {
-      console.error("Database read error:", error)
+    legacy = JSON.parse(
+      await readFile(new URL("../films.json", import.meta.url), "utf8"),
+    )
+  } catch {}
+
+  const { data: oldFilms, error: filmsCheckError } =
+    await supabase.from("films").select("code").limit(1)
+
+  if (filmsCheckError) throw filmsCheckError
+
+  if (!oldFilms.length && legacy?.films) {
+    const rows = Object.entries(legacy.films).map(([code, film]) => ({
+      code,
+      title: film.title || "فیلم بدون عنوان",
+      file_id: film.fileId,
+      type: film.type || "video",
+      downloads: Number(film.downloads) || 0,
+    }))
+
+    if (rows.length) {
+      const { error } = await supabase.from("films").upsert(rows)
+      if (error) throw error
     }
   }
+
+  const { data: oldUsers, error: usersCheckError } =
+    await supabase.from("users").select("telegram_id").limit(1)
+
+  if (usersCheckError) throw usersCheckError
+
+  if (!oldUsers.length && Array.isArray(legacy?.users)) {
+    const rows = legacy.users.map((id) => ({
+      telegram_id: String(id),
+    }))
+
+    if (rows.length) {
+      const { error } = await supabase.from("users").upsert(rows)
+      if (error) throw error
+    }
+  }
+
+  const { data: films, error: filmsError } =
+    await supabase.from("films").select("*")
+
+  if (filmsError) throw filmsError
+
+  const { data: users, error: usersError } =
+    await supabase.from("users").select("telegram_id")
+
+  if (usersError) throw usersError
+
+  db.films = Object.fromEntries(
+    films.map((film) => [
+      film.code,
+      {
+        title: film.title,
+        fileId: film.file_id,
+        type: film.type,
+        downloads: Number(film.downloads) || 0,
+      },
+    ]),
+  )
+
+  db.users = users.map((user) => user.telegram_id)
+  db.downloads = films.reduce(
+    (total, film) => total + (Number(film.downloads) || 0),
+    0,
+  )
+
+  console.log("Supabase database connected.")
 }
 
 const ready = loadDB()
 
-function saveDB() {
-  const snapshot = JSON.stringify(db, null, 2)
-  saveQueue = saveQueue
-    .catch(() => {})
-    .then(() => writeFile(DB_FILE, snapshot, "utf8"))
-  return saveQueue
+async function saveFilm(code, film) {
+  const { error } = await supabase.from("films").upsert({
+    code,
+    title: film.title,
+    file_id: film.fileId,
+    type: film.type,
+    downloads: film.downloads || 0,
+  })
+
+  if (error) throw error
+}
+
+async function rememberUser(ctx) {
+  const id = String(ctx.from?.id || "")
+  if (!id || db.users.includes(id)) return
+
+  const { error } = await supabase.from("users").upsert(
+    { telegram_id: id },
+    { onConflict: "telegram_id" },
+  )
+
+  if (error) throw error
+  db.users.push(id)
 }
 
 function isAdmin(ctx) {
@@ -47,11 +131,6 @@ function isAdmin(ctx) {
 
 function adminOnly(ctx) {
   return isAdmin(ctx) && ctx.chat?.type === "private"
-}
-
-function rememberUser(ctx) {
-  const id = ctx.from?.id
-  if (id && !db.users.includes(id)) db.users.push(id)
 }
 
 async function checkMembership(ctx, userId) {
@@ -68,7 +147,10 @@ async function deliverFilm(ctx, film) {
   db.downloads += 1
 
   try {
-    await saveDB()
+    await saveFilm(
+      Object.keys(db.films).find((code) => db.films[code] === film),
+      film,
+    )
   } catch (error) {
     console.error("Statistics save error:", error)
   }
@@ -103,8 +185,11 @@ export function registerCommands(bot) {
     const code = (ctx.match || "").trim()
 
     if (!code) {
-      rememberUser(ctx)
-      await saveDB().catch(console.error)
+      try {
+        await rememberUser(ctx)
+      } catch (error) {
+        console.error("User save error:", error)
+      }
 
       if (adminOnly(ctx)) {
         return ctx.reply(
@@ -121,19 +206,15 @@ export function registerCommands(bot) {
       return ctx.reply("این لینک معتبر نیست یا فیلم حذف شده است.")
     }
 
-    rememberUser(ctx)
-    await saveDB().catch(console.error)
-
     try {
+      await rememberUser(ctx)
       const isMember = await checkMembership(ctx, ctx.from.id)
 
-      if (!isMember) {
-        return askForMembership(ctx, code)
-      }
+      if (!isMember) return askForMembership(ctx, code)
 
       return deliverFilm(ctx, film)
     } catch (error) {
-      console.error("Membership check error:", error)
+      console.error("Start error:", error)
       return ctx.reply(
         "فعلاً امکان بررسی عضویت وجود ندارد. لطفاً کمی بعد دوباره تلاش کن.",
       )
@@ -163,11 +244,9 @@ export function registerCommands(bot) {
         })
       }
 
-      await ctx.answerCallbackQuery({
-        text: "عضویت تأیید شد!",
-      })
+      await ctx.answerCallbackQuery({ text: "عضویت تأیید شد!" })
+      await rememberUser(ctx)
 
-      rememberUser(ctx)
       return deliverFilm(ctx, film)
     } catch (error) {
       console.error("Membership callback error:", error)
@@ -237,8 +316,22 @@ export function registerCommands(bot) {
       return ctx.reply("مثال:\n/delete abc123")
     }
 
+    const { error } = await supabase
+      .from("films")
+      .delete()
+      .eq("code", code)
+
+    if (error) {
+      console.error(error)
+      return ctx.reply("حذف فیلم با خطا روبه‌رو شد.")
+    }
+
     delete db.films[code]
-    await saveDB()
+    db.downloads = Object.values(db.films).reduce(
+      (total, film) => total + (Number(film.downloads) || 0),
+      0,
+    )
+
     return ctx.reply("فیلم حذف شد.")
   })
 
@@ -252,8 +345,20 @@ export function registerCommands(bot) {
       return ctx.reply("مثال:\n/rename abc123 نام جدید فیلم")
     }
 
-    db.films[match[1]].title = match[2].trim()
-    await saveDB()
+    const code = match[1]
+    const title = match[2].trim()
+
+    const { error } = await supabase
+      .from("films")
+      .update({ title })
+      .eq("code", code)
+
+    if (error) {
+      console.error(error)
+      return ctx.reply("تغییر نام با خطا روبه‌رو شد.")
+    }
+
+    db.films[code].title = title
     return ctx.reply("نام فیلم تغییر کرد.")
   })
 
@@ -273,7 +378,7 @@ export function registerCommands(bot) {
       media.file_name ||
       "فیلم بدون عنوان"
 
-    db.films[code] = {
+    const film = {
       title,
       fileId: media.file_id,
       type: video ? "video" : "document",
@@ -281,7 +386,8 @@ export function registerCommands(bot) {
     }
 
     try {
-      await saveDB()
+      await saveFilm(code, film)
+      db.films[code] = film
 
       const me = await ctx.api.getMe()
       const link = `https://t.me/${me.username}?start=${code}`
