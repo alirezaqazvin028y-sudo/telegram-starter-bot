@@ -10,7 +10,10 @@
   "engines": {
     "node": ">=20"
   },
-  "dependencies": {
+  "dependencies":
+  "grammy": "^1.30.0",
+  "@supabase/supabase-js": "^2"
+},
     "grammy": "^1.30.0"
   },
   "license": "MIT"
