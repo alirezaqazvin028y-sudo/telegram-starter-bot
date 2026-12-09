@@ -151,15 +151,21 @@ export default {
 
       let sent = false;
 
+      if (admins.length === 0) {
+        console.error("Request error: ADMIN_IDS is empty or invalid");
+      }
+
       for (const adminId of admins) {
         try {
           await ctx.api.sendMessage(Number(adminId), message);
           sent = true;
         } catch (e) {
           console.error(
-  "Request notification error:",
-  e?.description || e?.message || String(e)
-);
+            "Request notification error for admin:",
+            adminId,
+            e?.description || e?.message || String(e)
+          );
+        }
       }
 
       if (sent) {
