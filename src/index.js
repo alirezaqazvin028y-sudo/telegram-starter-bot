@@ -156,8 +156,10 @@ export default {
           await ctx.api.sendMessage(Number(adminId), message);
           sent = true;
         } catch (e) {
-          console.error("Request notification error:", e);
-        }
+          console.error(
+  "Request notification error:",
+  e?.description || e?.message || String(e)
+);
       }
 
       if (sent) {
