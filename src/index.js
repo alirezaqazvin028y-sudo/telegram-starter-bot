@@ -48,7 +48,8 @@ export default {
 
     const admins = String(env.ADMIN_IDS || "")
       .split(",")
-      .map(x => x.trim());
+      .map(x => x.trim())
+      .filter(x => /^\d+$/.test(x));
 
     const isAdmin = ctx =>
       admins.includes(String(ctx.from?.id)) &&
@@ -120,6 +121,57 @@ export default {
       console.error("Bot error:", err.error || err);
     });
 
+    // درخواست فیلم توسط کاربران
+    bot.command("request", async ctx => {
+      if (ctx.chat.type !== "private") return;
+
+      const title = String(ctx.match || "").trim();
+
+      if (!title) {
+        return ctx.reply(
+          "برای درخواست فیلم، نام فیلم را بعد از دستور بنویس:\n\n" +
+          "/request نام فیلم"
+        );
+      }
+
+      if (title.length > 300) {
+        return ctx.reply("نام درخواست خیلی طولانی است.");
+      }
+
+      const username = ctx.from.username
+        ? `@${ctx.from.username}`
+        : "ندارد";
+
+      const message =
+        "🎬 درخواست فیلم جدید\n\n" +
+        `🎞 نام فیلم: ${title}\n` +
+        `👤 نام کاربر: ${ctx.from.first_name || "نامشخص"}\n` +
+        `🔹 آیدی کاربر: ${ctx.from.id}\n` +
+        `🔹 یوزرنیم: ${username}`;
+
+      let sent = false;
+
+      for (const adminId of admins) {
+        try {
+          await ctx.api.sendMessage(Number(adminId), message);
+          sent = true;
+        } catch (e) {
+          console.error("Request notification error:", e);
+        }
+      }
+
+      if (sent) {
+        return ctx.reply(
+          "✅ درخواست فیلمت برای مدیران ارسال شد.\n\n" +
+          "ممنون از پیشنهادت ❤️"
+        );
+      }
+
+      return ctx.reply(
+        "ارسال درخواست ناموفق بود. لطفاً بعداً دوباره امتحان کن."
+      );
+    });
+
     bot.command("start", async ctx => {
       const code = String(ctx.match || "").trim();
 
@@ -139,7 +191,10 @@ export default {
         }
 
         return ctx.reply(
-          "سلام! برای دریافت فیلم، لینک مخصوص آن را باز کن."
+          "سلام! به ربات فیلم خوش آمدی 🎬\n\n" +
+          "برای دریافت فیلم، لینک مخصوص آن را باز کن.\n\n" +
+          "برای درخواست فیلم دلخواهت بنویس:\n" +
+          "/request نام فیلم"
         );
       }
 
@@ -217,7 +272,9 @@ export default {
         "/stats - آمار ربات\n" +
         "/delete CODE - حذف فیلم\n" +
         "/rename CODE عنوان جدید - تغییر نام\n" +
-        "/id - شناسه تلگرام"
+        "/id - شناسه تلگرام\n\n" +
+        "کاربران برای درخواست فیلم:\n" +
+        "/request نام فیلم"
       );
     });
 
@@ -394,4 +451,3 @@ export default {
     }
   }
 };
-          
